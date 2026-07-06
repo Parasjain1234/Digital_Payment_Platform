@@ -1,0 +1,310 @@
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+enum Role {
+  USER
+  ADMIN
+}
+
+enum KYCStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  NOT_SUBMITTED
+}
+
+enum TransactionType {
+  CREDIT
+  DEBIT
+  CASHBACK
+  REFUND
+  REWARD
+  RECHARGE
+  BILL_PAYMENT
+}
+
+enum TransactionStatus {
+  PENDING
+  SUCCESS
+  FAILED
+}
+
+enum WalletTransactionType {
+  CREDIT
+  DEBIT
+}
+
+enum BillCategory {
+  ELECTRICITY
+  WATER
+  GAS
+  BROADBAND
+  MOBILE
+  DTH
+}
+
+model User {
+  id                 String              @id @default(uuid())
+  name               String
+  email              String              @unique
+  mobile             String              @unique
+  passwordHash       String
+  role               Role                @default(USER)
+  kycStatus          KYCStatus           @default(NOT_SUBMITTED)
+  referralCode       String              @unique
+  referredById       String?
+  referredBy         User?               @relation("ReferralRelation", fields: [referredById], references: [id])
+  referees           User[]              @relation("ReferralRelation")
+  createdAt          DateTime            @default(now())
+  updatedAt          DateTime            @updatedAt
+
+  wallet             Wallet?
+  bankAccounts       BankAccount[]
+  kyc                KYC?
+  notifications      Notification[]
+  cashbackHistory    CashbackHistory[]
+  rewards            Reward[]
+  referralsMade      Referral[]          @relation("Referrer")
+  referralsReceived  Referral[]          @relation("Referee")
+  rechargeHistory    RechargeHistory[]
+  billPayments       BillPayment[]
+  auditLogs          AuditLog[]
+  sessions           Session[]
+  sentTransactions   Transaction[]       @relation("Sender")
+  receivedTransactions Transaction[]     @relation("Receiver")
+
+  @@index([email])
+  @@index([mobile])
+}
+
+model Wallet {
+  id                 String              @id @default(uuid())
+  userId             String              @unique
+  user               User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  balance            Float               @default(0.0) // Primary cash wallet
+  cashbackBalance    Float               @default(0.0) // Cashback earnings wallet
+  monthlySavings     Float               @default(0.0) // Saved money tracking
+  createdAt          DateTime            @default(now())
+  updatedAt          DateTime            @updatedAt
+
+  transactions       WalletTransaction[]
+  balanceHistory     WalletBalanceHistory[]
+}
+
+model WalletTransaction {
+  id          String                @id @default(uuid())
+  walletId    String
+  wallet      Wallet                @relation(fields: [walletId], references: [id], onDelete: Cascade)
+  amount      Float
+  type        WalletTransactionType
+  description String
+  referenceId String?               // Links to a core Transaction id if applicable
+  createdAt   DateTime              @default(now())
+
+  @@index([walletId])
+}
+
+model WalletBalanceHistory {
+  id              String   @id @default(uuid())
+  walletId        String
+  wallet          Wallet   @relation(fields: [walletId], references: [id], onDelete: Cascade)
+  balance         Float
+  cashbackBalance Float
+  recordedAt      DateTime @default(now())
+
+  @@index([walletId])
+}
+
+model Transaction {
+  id          String            @id @default(uuid())
+  reference   String            @unique // Unique transaction reference (e.g. TXN123456)
+  senderId    String?
+  sender      User?             @relation("Sender", fields: [senderId], references: [id], onDelete: SetNull)
+  receiverId  String?
+  receiver    User?             @relation("Receiver", fields: [receiverId], references: [id], onDelete: SetNull)
+  amount      Float
+  type        TransactionType
+  status      TransactionStatus @default(PENDING)
+  description String
+  createdAt   DateTime          @default(now())
+  updatedAt   DateTime          @updatedAt
+
+  cashbackHistory CashbackHistory[]
+  rechargeHistory RechargeHistory[]
+  billPayments    BillPayment[]
+
+  @@index([reference])
+  @@index([senderId])
+  @@index([receiverId])
+}
+
+model CashbackCampaign {
+  id          String            @id @default(uuid())
+  name        String
+  description String
+  type        TransactionType   // e.g. DEBIT (peer-to-peer), RECHARGE, BILL_PAYMENT
+  minAmount   Float             @default(0.0)
+  rate        Float             // percentage rate, e.g. 5.0 for 5%
+  maxCashback Float             // Maximum cashback cap per txn
+  isActive    Boolean           @default(true)
+  createdAt   DateTime          @default(now())
+  updatedAt   DateTime          @updatedAt
+
+  cashbacks   CashbackHistory[]
+}
+
+model CashbackHistory {
+  id          String           @id @default(uuid())
+  userId      String
+  user        User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  campaignId  String
+  campaign    CashbackCampaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  transactionId String
+  transaction Transaction      @relation(fields: [transactionId], references: [id], onDelete: Cascade)
+  amount      Float
+  createdAt   DateTime         @default(now())
+
+  @@index([userId])
+}
+
+model Reward {
+  id          String   @id @default(uuid())
+  userId      String
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  title       String   // e.g. "Welcome Champion"
+  description String   // e.g. "Completed first recharge"
+  amount      Float    @default(0.0)
+  isClaimed   Boolean  @default(false)
+  createdAt   DateTime @default(now())
+
+  @@index([userId])
+}
+
+model Referral {
+  id          String   @id @default(uuid())
+  referrerId  String
+  referrer    User     @relation("Referrer", fields: [referrerId], references: [id], onDelete: Cascade)
+  refereeId   String
+  referee     User     @relation("Referee", fields: [refereeId], references: [id], onDelete: Cascade)
+  amount      Float    @default(50.0)
+  status      TransactionStatus @default(PENDING)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@unique([referrerId, refereeId])
+}
+
+model Notification {
+  id        String   @id @default(uuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type      String   // "SUCCESS", "FAILED", "CASHBACK", "REFERRAL", "REWARD", "ANNOUNCEMENT"
+  message   String
+  read      Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+}
+
+model BankAccount {
+  id            String   @id @default(uuid())
+  userId        String
+  user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  bankName      String
+  accountNumber String
+  ifscCode      String
+  isPrimary     Boolean  @default(false)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([userId])
+}
+
+model KYC {
+  id             String    @id @default(uuid())
+  userId         String    @unique
+  user           User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  govIdType      String    // "PAN" or "AADHAAR"
+  govIdNumber    String
+  idImageUrl     String
+  selfieImageUrl String
+  status         KYCStatus @default(PENDING)
+  remarks        String?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+}
+
+model RechargeHistory {
+  id            String      @id @default(uuid())
+  userId        String
+  user          User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  operator      String
+  phoneNumber   String
+  planAmount    Float
+  status        TransactionStatus @default(PENDING)
+  transactionId String?     @unique
+  transaction   Transaction? @relation(fields: [transactionId], references: [id], onDelete: SetNull)
+  createdAt     DateTime    @default(now())
+
+  @@index([userId])
+}
+
+model BillPayment {
+  id             String       @id @default(uuid())
+  userId         String
+  user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  category       BillCategory
+  consumerNumber String
+  amount         Float
+  status         TransactionStatus @default(PENDING)
+  transactionId  String?      @unique
+  transaction    Transaction? @relation(fields: [transactionId], references: [id], onDelete: SetNull)
+  createdAt      DateTime     @default(now())
+
+  @@index([userId])
+}
+
+model Offer {
+  id          String   @id @default(uuid())
+  title       String
+  description String
+  code        String   @unique
+  bannerUrl   String
+  expiryDate  DateTime
+  createdAt   DateTime @default(now())
+}
+
+model Admin {
+  id        String   @id @default(uuid())
+  email     String   @unique
+  name      String
+  createdAt DateTime @default(now())
+}
+
+model AuditLog {
+  id        String   @id @default(uuid())
+  userId    String?
+  user      User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  action    String
+  ipAddress String?
+  userAgent String?
+  details   String?
+  createdAt DateTime @default(now())
+}
+
+model Session {
+  id           String   @id @default(uuid())
+  userId       String
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  refreshToken String   @unique
+  expiresAt    DateTime
+  createdAt    DateTime @default(now())
+
+  @@index([userId])
+}
